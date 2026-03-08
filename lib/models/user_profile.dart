@@ -64,8 +64,8 @@ class UserProfile {
 
   /// A static demo profile used for initial UI development and fallback.
   static const UserProfile demo = UserProfile(
-    displayName: 'JM Java',
-    username: '@jm_java',
+    displayName: 'Aries Maroliña',
+    username: '@aries',
     avatarUrl: 'https://picsum.photos/300/300?random=400',
     coverUrl: 'https://picsum.photos/900/420?random=300',
     bio: '✈️ Travel • 🍳 Food • 📸 Photography',

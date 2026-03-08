@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -45,13 +46,35 @@ CollectionReference? _commentsRef(String imageUrl) {
 Future<List<_Comment>> _loadComments(String imageUrl) async {
   final ref = _commentsRef(imageUrl);
   if (ref == null) return [];
+
+  // Fetch current user's latest displayName and avatarUrl from Firestore
+  final currentUid = FirebaseAuth.instance.currentUser?.uid;
+  Map<String, dynamic>? myData;
+  if (currentUid != null) {
+    final myDoc = await FirebaseFirestore.instance
+        .collection('users')
+        .doc(currentUid)
+        .get();
+    myData = myDoc.data();
+  }
+
   final snap = await ref.orderBy('time').get();
   return snap.docs.map((doc) {
     final d = doc.data() as Map<String, dynamic>;
+    final isMyComment = d['uid'] == currentUid;
+
+    // If this comment belongs to current user, use their latest profile data
+    final username = isMyComment
+        ? (myData?['displayName'] ?? myData?['username'] ?? d['username'] ?? '')
+        : (d['username'] ?? '');
+    final avatarUrl = isMyComment
+        ? (myData?['avatarUrl'] ?? d['avatarUrl'] ?? '')
+        : (d['avatarUrl'] ?? '');
+
     return _Comment(
       id: doc.id,
-      username: d['username'] ?? '',
-      avatarUrl: d['avatarUrl'] ?? '',
+      username: username,
+      avatarUrl: avatarUrl,
       text: d['text'] ?? '',
       time: (d['time'] as Timestamp?)?.toDate() ?? DateTime.now(),
     );
@@ -61,7 +84,8 @@ Future<List<_Comment>> _loadComments(String imageUrl) async {
 Future<_Comment> _addCommentToFirestore(String imageUrl, String text, String avatarUrl) async {
   final ref = _commentsRef(imageUrl);
   final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
-  final username = (await FirebaseFirestore.instance.collection('users').doc(uid).get()).data()?['username'] ?? 'you';
+  final userData = (await FirebaseFirestore.instance.collection('users').doc(uid).get()).data();
+  final username = userData?['displayName'] ?? userData?['username'] ?? 'you';
 
   final doc = await ref!.add({
     'username': username,
@@ -97,6 +121,8 @@ class _PinDetailScreenState extends State<PinDetailScreen> {
   bool _isLiked = false;
   List<_Comment> _comments = [];
   bool _commentsLoaded = false;
+  String _currentUserAvatar = '';
+  String _currentUserName = '';
 
   @override
   void initState() {
@@ -106,6 +132,7 @@ class _PinDetailScreenState extends State<PinDetailScreen> {
     SavedPinsService.changeNotifier.addListener(_checkIfSaved);
     LikedPinsService.changeNotifier.addListener(_checkIfLiked);
     _fetchComments();
+    _loadCurrentUserAvatar();
   }
 
   @override
@@ -123,6 +150,19 @@ class _PinDetailScreenState extends State<PinDetailScreen> {
         _commentsLoaded = true;
       });
     }
+  }
+
+  Future<void> _loadCurrentUserAvatar() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    final doc = await FirebaseFirestore.instance.collection('users').doc(uid).get();
+    final data = doc.data();
+    final url = data?['avatarUrl'] ?? '';
+    final name = data?['displayName'] ?? data?['username'] ?? 'you';
+    if (mounted) setState(() {
+      _currentUserAvatar = url;
+      _currentUserName = name;
+    });
   }
 
   Future<void> _checkIfSaved() async {
@@ -159,7 +199,7 @@ class _PinDetailScreenState extends State<PinDetailScreen> {
     final comment = await _addCommentToFirestore(
       widget.pin.imageUrl,
       text,
-      widget.currentUserAvatar ?? 'https://picsum.photos/50/50?random=400',
+      _currentUserAvatar.isNotEmpty ? _currentUserAvatar : 'https://picsum.photos/50/50?random=400',
     );
     if (mounted) setState(() => _comments = [..._comments, comment]);
   }
@@ -172,7 +212,8 @@ class _PinDetailScreenState extends State<PinDetailScreen> {
       builder: (context) => _CommentsSheet(
         initialComments: List.from(_comments),
         onCommentAdded: _addComment,
-        currentUserAvatar: widget.currentUserAvatar,
+        currentUserAvatar: _currentUserAvatar,
+        currentUserName: _currentUserName,
       ),
     );
   }
@@ -439,11 +480,13 @@ class _CommentsSheet extends StatefulWidget {
   final List<_Comment> initialComments;
   final Future<void> Function(String text) onCommentAdded;
   final String? currentUserAvatar;
+  final String? currentUserName;
 
   const _CommentsSheet({
     required this.initialComments,
     required this.onCommentAdded,
     this.currentUserAvatar,
+    this.currentUserName,
   });
 
   @override
@@ -489,8 +532,8 @@ class _CommentsSheetState extends State<_CommentsSheet> {
     if (mounted) {
       setState(() {
         _localComments.add(_Comment(
-          username: 'you',
-          avatarUrl: widget.currentUserAvatar ?? 'https://picsum.photos/50/50?random=400',
+          username: widget.currentUserName?.isNotEmpty == true ? widget.currentUserName! : 'you',
+          avatarUrl: widget.currentUserAvatar?.isNotEmpty == true ? widget.currentUserAvatar! : 'https://picsum.photos/50/50?random=400',
           text: text,
           time: DateTime.now(),
         ));
@@ -503,9 +546,12 @@ class _CommentsSheetState extends State<_CommentsSheet> {
     if (url == null || url.isEmpty) {
       return const NetworkImage('https://picsum.photos/50/50?random=400');
     }
-    if (url.startsWith('http')) return NetworkImage(url);
-    if (kIsWeb) return NetworkImage(url);
-    return FileImage(File(url)) as ImageProvider;
+    // Base64 image
+    if (url.startsWith('data:image')) {
+      final base64Data = url.split(',').last;
+      return MemoryImage(base64Decode(base64Data));
+    }
+    return NetworkImage(url);
   }
 
   String _timeAgo(DateTime time) {
@@ -594,7 +640,7 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                     children: [
                       CircleAvatar(
                         radius: 18,
-                        backgroundImage: NetworkImage(c.avatarUrl),
+                        backgroundImage: _buildAvatarImage(c.avatarUrl),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
@@ -648,7 +694,7 @@ class _CommentsSheetState extends State<_CommentsSheet> {
               children: [
                 CircleAvatar(
                   radius: 18,
-                  backgroundImage: _buildAvatarImage(widget.currentUserAvatar),
+                  backgroundImage: _buildAvatarImage(widget.currentUserAvatar?.isNotEmpty == true ? widget.currentUserAvatar : null),
                 ),
                 const SizedBox(width: 10),
                 Expanded(

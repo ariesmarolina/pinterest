@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'dart:convert';
 import '../constants/app_colors.dart';
 import '../models/user_profile.dart';
 import '../widgets/animated_board_grid.dart';
@@ -38,16 +39,32 @@ class _ProfileTabState extends State<ProfileTab> {
     super.initState();
     _loadProfileData();
     _loadSavedPins();
+    // Refresh boards when saved pins change
+    SavedPinsService.changeNotifier.addListener(_loadSavedPins);
   }
 
+  @override
+  void dispose() {
+    SavedPinsService.changeNotifier.removeListener(_loadSavedPins);
+    super.dispose();
+  }
+
+  /// Loads all persisted profile fields from SharedPreferences.
   Future<void> _loadProfileData() async {
-    final username = await _auth.getUsername();
+    final username    = await _auth.getUsername();
     final displayName = await _auth.getDisplayName();
+    final bio         = await _auth.getBio();
+    final avatarUrl   = await _auth.getAvatarUrl();
+
     if (mounted) {
       setState(() {
         _currentProfile = _currentProfile.copyWith(
           displayName: displayName ?? _currentProfile.displayName,
-          username: username != null ? '@${username.toLowerCase().replaceAll(' ', '_')}' : _currentProfile.username,
+          username: username != null
+              ? '@${username.toLowerCase().replaceAll(' ', '_')}'
+              : _currentProfile.username,
+          bio: bio ?? _currentProfile.bio,
+          avatarUrl: avatarUrl ?? _currentProfile.avatarUrl,
         );
       });
     }
@@ -55,11 +72,7 @@ class _ProfileTabState extends State<ProfileTab> {
 
   Future<void> _loadSavedPins() async {
     final pins = await SavedPinsService.getSavedPins();
-    if (mounted) {
-      setState(() {
-        _savedPins = pins;
-      });
-    }
+    if (mounted) setState(() => _savedPins = pins);
   }
 
   Future<void> _pickImage(StateSetter modalSetState, ImageSource source) async {
@@ -70,13 +83,16 @@ class _ProfileTabState extends State<ProfileTab> {
         maxHeight: 512,
         imageQuality: 75,
       );
+      if (image == null) return;
 
-      if (image != null) {
-        modalSetState(() {
-          _currentProfile = _currentProfile.copyWith(avatarUrl: image.path);
-        });
-        setState(() {});
-      }
+      // Convert image to Base64 and store directly in Firestore (no Storage needed)
+      final bytes = await image.readAsBytes();
+      final base64String = 'data:image/jpeg;base64,${base64Encode(bytes)}';
+
+      modalSetState(() {
+        _currentProfile = _currentProfile.copyWith(avatarUrl: base64String);
+      });
+      setState(() {});
     } catch (e) {
       _showError('Error picking image: $e');
     }
@@ -95,41 +111,47 @@ class _ProfileTabState extends State<ProfileTab> {
       barrierLabel: '',
       barrierColor: Colors.black.withOpacity(0.9),
       transitionDuration: const Duration(milliseconds: 300),
-      pageBuilder: (context, anim1, anim2) {
-        return GestureDetector(
-          onTap: () => Navigator.pop(context),
-          child: Scaffold(
-            backgroundColor: Colors.transparent,
-            body: Center(
-              child: InteractiveViewer(
-                child: Image(image: image, fit: BoxFit.contain),
-              ),
+      pageBuilder: (context, anim1, anim2) => GestureDetector(
+        onTap: () => Navigator.pop(context),
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          body: Center(
+            child: InteractiveViewer(
+              child: Image(image: image, fit: BoxFit.contain),
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
   void _showEditProfile() {
     final nameController = TextEditingController(text: _currentProfile.displayName);
-    final bioController = TextEditingController(text: _currentProfile.bio);
+    final bioController  = TextEditingController(text: _currentProfile.bio);
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(32))),
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(32))),
       builder: (context) => StatefulBuilder(
         builder: (context, modalSetState) => Padding(
-          padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom, top: 32, left: 24, right: 24),
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.of(context).viewInsets.bottom,
+            top: 32,
+            left: 24,
+            right: 24,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Edit Profile', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+              const Text('Edit Profile',
+                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
               const SizedBox(height: 24),
 
+              // Avatar picker
               Center(
                 child: Stack(
                   children: [
@@ -141,7 +163,8 @@ class _ProfileTabState extends State<ProfileTab> {
                       child: CircleAvatar(
                         radius: 50,
                         backgroundColor: AppColors.surfaceVariant,
-                        backgroundImage: _buildProfileImage(_currentProfile.avatarUrl),
+                        backgroundImage:
+                        _buildProfileImage(_currentProfile.avatarUrl),
                       ),
                     ),
                     Positioned(
@@ -156,7 +179,8 @@ class _ProfileTabState extends State<ProfileTab> {
                             shape: BoxShape.circle,
                             border: Border.all(color: Colors.white, width: 2),
                           ),
-                          child: const Icon(Icons.photo_library_rounded, color: Colors.white, size: 20),
+                          child: const Icon(Icons.photo_library_rounded,
+                              color: Colors.white, size: 20),
                         ),
                       ),
                     ),
@@ -168,23 +192,37 @@ class _ProfileTabState extends State<ProfileTab> {
               _buildTextField(label: 'Name', controller: nameController),
               _buildTextField(label: 'Bio', controller: bioController, maxLines: 3),
               const SizedBox(height: 32),
+
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
-                  onPressed: () {
+                  onPressed: () async {
+                    // Update in-memory profile
                     setState(() {
                       _currentProfile = _currentProfile.copyWith(
-                        displayName: nameController.text, bio: bioController.text,
+                        displayName: nameController.text.trim(),
+                        bio: bioController.text.trim(),
                       );
                     });
-                    Navigator.pop(context);
+
+                    // Persist all fields to SharedPreferences
+                    await _auth.saveProfile(
+                      displayName: nameController.text.trim(),
+                      bio: bioController.text.trim(),
+                      avatarUrl: _currentProfile.avatarUrl,
+                    );
+
+                    if (mounted) Navigator.pop(context);
                   },
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.accent,
                     padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16)),
                   ),
-                  child: const Text('Save Changes', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  child: const Text('Save Changes',
+                      style: TextStyle(
+                          color: Colors.white, fontWeight: FontWeight.bold)),
                 ),
               ),
               const SizedBox(height: 32),
@@ -196,16 +234,23 @@ class _ProfileTabState extends State<ProfileTab> {
   }
 
   ImageProvider _buildProfileImage(String url) {
-    if (url.startsWith('http')) {
-      return NetworkImage(url);
-    } else if (kIsWeb) {
-      return NetworkImage(url);
-    } else {
-      return FileImage(File(url));
+    if (url.isEmpty) {
+      return const NetworkImage('https://picsum.photos/300/300?random=400');
     }
+    // Base64 image saved from gallery
+    if (url.startsWith('data:image')) {
+      final base64Data = url.split(',').last;
+      return MemoryImage(base64Decode(base64Data));
+    }
+    // Regular network URL
+    return NetworkImage(url);
   }
 
-  Widget _buildTextField({required String label, required TextEditingController controller, int maxLines = 1}) {
+  Widget _buildTextField({
+    required String label,
+    required TextEditingController controller,
+    int maxLines = 1,
+  }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 20),
       child: TextField(
@@ -216,14 +261,16 @@ class _ProfileTabState extends State<ProfileTab> {
           labelStyle: const TextStyle(color: Colors.black54),
           filled: true,
           fillColor: AppColors.surfaceVariant,
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
+          border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(16),
+              borderSide: BorderSide.none),
         ),
       ),
     );
   }
 
-  static const double _avatarRadius = 55.0;
-  static const double _avatarOverlap = 55.0;
+  static const double _avatarRadius    = 55.0;
+  static const double _avatarOverlap   = 55.0;
   static const double _maxContentWidth = 1080.0;
 
   @override
@@ -250,8 +297,10 @@ class _ProfileTabState extends State<ProfileTab> {
                       Stack(
                         clipBehavior: Clip.none,
                         children: [
+                          // Cover image
                           GestureDetector(
-                            onTap: () => _showImagePreview(NetworkImage(_currentProfile.coverUrl)),
+                            onTap: () => _showImagePreview(
+                                NetworkImage(_currentProfile.coverUrl)),
                             child: ClipRRect(
                               borderRadius: const BorderRadius.only(
                                 bottomLeft: Radius.circular(20),
@@ -260,12 +309,13 @@ class _ProfileTabState extends State<ProfileTab> {
                               child: SizedBox(
                                 height: 240,
                                 width: double.infinity,
-                                child: Image.network(_currentProfile.coverUrl, fit: BoxFit.cover),
+                                child: Image.network(_currentProfile.coverUrl,
+                                    fit: BoxFit.cover),
                               ),
                             ),
                           ),
 
-                          // ── Gradient overlay ──────────────────────────
+                          // Gradient overlay
                           Positioned(
                             left: 0, right: 0, top: 0,
                             height: 240,
@@ -281,7 +331,7 @@ class _ProfileTabState extends State<ProfileTab> {
                             ),
                           ),
 
-                          // ── Settings menu (Popup) ─────────────────────
+                          // Settings / logout menu
                           Positioned(
                             top: 16,
                             right: 16,
@@ -292,55 +342,56 @@ class _ProfileTabState extends State<ProfileTab> {
                               ),
                               child: PopupMenuButton<String>(
                                 shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
+                                    borderRadius: BorderRadius.circular(12)),
                                 color: AppColors.surface,
                                 elevation: 4,
                                 onSelected: (value) async {
                                   if (value == 'logout') {
                                     final shouldLogout = await showDialog<bool>(
                                       context: context,
-                                      barrierColor: AppColors.shadow.withOpacity(0.45),
+                                      barrierColor:
+                                      AppColors.shadow.withOpacity(0.45),
                                       builder: (ctx) => const _LogoutDialog(),
                                     );
-                                    if (shouldLogout == true) {
-                                      widget.onLogout();
-                                    }
+                                    if (shouldLogout == true) widget.onLogout();
                                   }
                                 },
-                                itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                                itemBuilder: (context) => [
                                   const PopupMenuItem<String>(
                                     value: 'logout',
-                                    child: Row(
-                                      children: [
-                                        Icon(Icons.logout_rounded, color: AppColors.accent, size: 20),
-                                        SizedBox(width: 8),
-                                        Text('Logout'),
-                                      ],
-                                    ),
+                                    child: Row(children: [
+                                      Icon(Icons.logout_rounded,
+                                          color: AppColors.accent, size: 20),
+                                      SizedBox(width: 8),
+                                      Text('Logout'),
+                                    ]),
                                   ),
                                 ],
                                 child: const Padding(
-                                  padding: EdgeInsets.all(8.0),
-                                  child: Icon(Icons.settings_outlined, color: AppColors.primary),
+                                  padding: EdgeInsets.all(8),
+                                  child: Icon(Icons.settings_outlined,
+                                      color: AppColors.primary),
                                 ),
                               ),
                             ),
                           ),
 
+                          // Avatar
                           Positioned(
                             bottom: -_avatarOverlap,
                             left: 0,
                             right: 0,
                             child: Center(
                               child: GestureDetector(
-                                onTap: () => _showImagePreview(_buildProfileImage(_currentProfile.avatarUrl)),
+                                onTap: () => _showImagePreview(
+                                    _buildProfileImage(_currentProfile.avatarUrl)),
                                 child: CircleAvatar(
                                   radius: _avatarRadius + 4,
                                   backgroundColor: Colors.white,
                                   child: CircleAvatar(
                                     radius: _avatarRadius,
-                                    backgroundImage: _buildProfileImage(_currentProfile.avatarUrl),
+                                    backgroundImage: _buildProfileImage(
+                                        _currentProfile.avatarUrl),
                                   ),
                                 ),
                               ),
@@ -348,14 +399,61 @@ class _ProfileTabState extends State<ProfileTab> {
                           ),
                         ],
                       ),
+
                       const SizedBox(height: _avatarOverlap + 16),
-                      Text(_currentProfile.displayName, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
-                      Text(_currentProfile.username, style: const TextStyle(color: Colors.grey, fontSize: 15)),
+
+                      // Display name
+                      Text(_currentProfile.displayName,
+                          style: const TextStyle(
+                              fontSize: 26, fontWeight: FontWeight.w800)),
+                      // Username
+                      Text(_currentProfile.username,
+                          style: const TextStyle(
+                              color: Colors.grey, fontSize: 15)),
+
+                      // Verified badge
+                      if (_currentProfile.isVerified) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.verified_rounded,
+                                color: AppColors.accent, size: 18),
+                            const SizedBox(width: 4),
+                            Text('Verified',
+                                style: TextStyle(
+                                    color: AppColors.accent,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600)),
+                          ],
+                        ),
+                      ],
+
+                      // Bio
+                      if (_currentProfile.bio.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Padding(
+                          padding: EdgeInsets.symmetric(horizontal: hPad),
+                          child: Text(
+                            _currentProfile.bio,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                                color: Colors.black54,
+                                fontSize: 14,
+                                height: 1.5),
+                          ),
+                        ),
+                      ],
+
                       const SizedBox(height: 28),
+
+                      // Stats
                       Padding(
                         padding: EdgeInsets.symmetric(horizontal: hPad),
                         child: GlassMorphism(
-                          blur: 40, opacity: 0.14, borderRadius: BorderRadius.circular(32),
+                          blur: 40,
+                          opacity: 0.14,
+                          borderRadius: BorderRadius.circular(32),
                           padding: const EdgeInsets.symmetric(vertical: 22),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -367,7 +465,10 @@ class _ProfileTabState extends State<ProfileTab> {
                           ),
                         ),
                       ),
+
                       const SizedBox(height: 28),
+
+                      // Action buttons
                       Padding(
                         padding: EdgeInsets.symmetric(horizontal: hPad),
                         child: Row(children: [
@@ -378,7 +479,8 @@ class _ProfileTabState extends State<ProfileTab> {
                                 backgroundColor: AppColors.surfaceVariant,
                                 foregroundColor: Colors.black,
                                 elevation: 0,
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(22)),
                               ),
                               child: const Text('Edit Profile'),
                             ),
@@ -391,20 +493,27 @@ class _ProfileTabState extends State<ProfileTab> {
                                 backgroundColor: AppColors.accent,
                                 foregroundColor: Colors.white,
                                 elevation: 0,
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(22)),
                               ),
                               child: const Text('Share Profile'),
                             ),
                           ),
                         ]),
                       ),
+
                       const SizedBox(height: 36),
+
+                      // Boards section
                       Padding(
                         padding: EdgeInsets.symmetric(horizontal: hPad),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            const Text('My Boards', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                            const Text('My Boards',
+                                style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w700)),
                             _ViewAllButton(onTap: _loadSavedPins),
                           ],
                         ),
@@ -417,7 +526,13 @@ class _ProfileTabState extends State<ProfileTab> {
                           onPinTap: (pin) async {
                             await Navigator.push(
                               context,
-                              MaterialPageRoute(builder: (_) => PinDetailScreen(pin: pin)),
+                              MaterialPageRoute(
+                                builder: (_) => PinDetailScreen(
+                                  pin: pin,
+                                  // Pass current avatar so comments show the right pic
+                                  currentUserAvatar: _currentProfile.avatarUrl,
+                                ),
+                              ),
                             );
                             _loadSavedPins();
                           },
@@ -436,31 +551,44 @@ class _ProfileTabState extends State<ProfileTab> {
   }
 }
 
+// ── Supporting widgets ────────────────────────────────────────────────────────
+
 class _StatItem extends StatelessWidget {
   final String value;
   final String label;
   const _StatItem(this.value, this.label);
+
   @override
   Widget build(BuildContext context) => Column(children: [
-    Text(value, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+    Text(value,
+        style: const TextStyle(
+            fontSize: 20, fontWeight: FontWeight.w800)),
     const SizedBox(height: 4),
-    Text(label, style: const TextStyle(color: AppColors.textSecondary, fontSize: 12.5)),
+    Text(label,
+        style: const TextStyle(
+            color: AppColors.textSecondary, fontSize: 12.5)),
   ]);
 }
 
 class _ViewAllButton extends StatelessWidget {
   final VoidCallback? onTap;
   const _ViewAllButton({this.onTap});
+
   @override
   Widget build(BuildContext context) => GestureDetector(
     onTap: onTap,
     child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-      decoration: BoxDecoration(color: AppColors.surfaceVariant, borderRadius: BorderRadius.circular(10)),
+      decoration: BoxDecoration(
+          color: AppColors.surfaceVariant,
+          borderRadius: BorderRadius.circular(10)),
       child: const Row(children: [
-        Icon(Icons.refresh_rounded, size: 16, color: AppColors.textSecondary),
+        Icon(Icons.refresh_rounded,
+            size: 16, color: AppColors.textSecondary),
         SizedBox(width: 4),
-        Text('Sync', style: TextStyle(fontSize: 13, color: AppColors.textSecondary)),
+        Text('Sync',
+            style: TextStyle(
+                fontSize: 13, color: AppColors.textSecondary)),
       ]),
     ),
   );
@@ -468,17 +596,17 @@ class _ViewAllButton extends StatelessWidget {
 
 class _LogoutDialog extends StatelessWidget {
   const _LogoutDialog();
+
   @override
   Widget build(BuildContext context) => Dialog(
     backgroundColor: Colors.transparent,
     elevation: 0,
     child: GlassMorphism(
       blur: 20,
-      opacity: 0.1, // Reduced opacity for true glass transparency
+      opacity: 0.1,
       borderRadius: BorderRadius.circular(28),
       child: Container(
         padding: const EdgeInsets.all(32),
-        // Removed inner high-opacity color to show the frosted effect clearly
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -488,7 +616,8 @@ class _LogoutDialog extends StatelessWidget {
                 color: AppColors.accent.withOpacity(0.12),
                 shape: BoxShape.circle,
               ),
-              child: const Icon(Icons.logout_rounded, color: AppColors.accent, size: 32),
+              child: const Icon(Icons.logout_rounded,
+                  color: AppColors.accent, size: 32),
             ),
             const SizedBox(height: 24),
             const Text(
@@ -525,15 +654,13 @@ class _LogoutDialog extends StatelessWidget {
                         border: Border.all(color: Colors.white24),
                       ),
                       alignment: Alignment.center,
-                      child: const Text(
-                        'Cancel',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                          decoration: TextDecoration.none,
-                        ),
-                      ),
+                      child: const Text('Cancel',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                            decoration: TextDecoration.none,
+                          )),
                     ),
                   ),
                 ),
@@ -548,15 +675,13 @@ class _LogoutDialog extends StatelessWidget {
                         borderRadius: BorderRadius.circular(27),
                       ),
                       alignment: Alignment.center,
-                      child: const Text(
-                        'Log Out',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                          decoration: TextDecoration.none,
-                        ),
-                      ),
+                      child: const Text('Log Out',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                            decoration: TextDecoration.none,
+                          )),
                     ),
                   ),
                 ),
