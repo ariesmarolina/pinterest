@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "44413217885",
+    "project_id": "visual-kel",
+    "storage_bucket": "visual-kel.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:44413217885:android:12ac2861ed31655a91f1b4",
+        "android_client_info": {
+          "package_name": "com.example.social_media_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCFtxRtOt_E8wjbq6sk2LI7La6oEL_dcOc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
